@@ -301,7 +301,8 @@ function highlight(r, q) {
 }
 
 /* ---------- CÁLCULO ---------- */
-const CS = {vivo: null, dest: null, r: 2, map: false, me: null};
+const ALLP = ['JUNAEB', 'JUNJI', 'INTEGRA'];
+const CS = {vivo: null, dest: null, r: 2, map: false, me: null, pg: new Set(ALLP)};
 let MAP = null, LAY = null, LL = null;
 function hav(a, b) {
   const R = 6371, t = Math.PI / 180, dl = (b.lat - a.lat) * t, dn = (b.lon - a.lon) * t;
@@ -396,7 +397,7 @@ function drawMap(fit) {
   const d = pointOf('dest'); const R = CS.r;
   LAY.clearLayers();
   L.circle([v.lat, v.lon], {radius: R * 1000, color: '#DD7C08', weight: 2, fillColor: '#F49A0F', fillOpacity: .07, dashArray: '6 6'}).addTo(LAY);
-  const near = ROWS.filter(r => r.lat && String(r.rbd) !== String(v.rbd)).map(r => ({r, k: hav(v, r)})).filter(x => x.k <= R).sort((a, b) => a.k - b.k);
+  const near = ROWS.filter(r => r.lat && String(r.rbd) !== String(v.rbd) && CS.pg.has(r.prog)).map(r => ({r, k: hav(v, r)})).filter(x => x.k <= R).sort((a, b) => a.k - b.k);
   for (const {r, k} of near) {
     L.circleMarker([r.lat, r.lon], {radius: 9, color: '#fff', weight: 2, fillColor: COLOR[r.est], fillOpacity: 1}).bindPopup(pop(r, k)).bindTooltip(r.nom, {direction: 'top', offset: [0, -8]}).addTo(LAY);
   }
@@ -408,8 +409,10 @@ function drawMap(fit) {
   }
   if (fit) MAP.fitBounds(L.latLng(v.lat, v.lon).toBounds(R * 2000), {padding: [12, 12]});
   document.querySelectorAll('#rads button').forEach(b => b.classList.toggle('on', +b.dataset.r === R));
+  const all = CS.pg.size === ALLP.length;
+  document.querySelectorAll('#progs button').forEach(b => b.classList.toggle('on', b.dataset.pg === 'ALL' ? all : (!all && CS.pg.has(b.dataset.pg))));
   const np = near.filter(x => isDone(x.r)).length, nn = near.filter(x => x.r.est === 'pendiente').length;
-  $('#near').innerHTML = `<h3>A ${R} km de ${esc(v.rbd === 'me' ? 'tu ubicación' : v.nom)}</h3>
+  $('#near').innerHTML = `<h3>A ${R} km de ${esc(v.rbd === 'me' ? 'tu ubicación' : v.nom)}${all ? '' : ' · solo ' + [...CS.pg].join(' y ')}</h3>
   <div class="chips" style="margin:-4px 0 6px"><span class="chip">${near.length} cercanos</span><span class="chip g">${np} pintados</span><span class="chip r">${nn} sin pintar</span>${near.length - np - nn ? `<span class="chip a">${near.length - np - nn} otros</span>` : ''}</div>
   ${near.map(({r, k}) => `<div class="near"><span class="st ${r.est}"></span><div class="t"><b>${esc(r.nom)}</b><small>${r.rbd} · ${tipoCorto(r)} · ${EST[r.est]}${isDone(r) && r.por ? ' · ' + esc(r.por) : ''}</small></div><span class="km">${kmTxt(k)}</span><div class="acts"><button data-dest="${esc(r.rbd)}" title="Usar como destino">Destino</button></div></div>`).join('') || '<p class="muted">No hay establecimientos en este radio. Prueba con uno más grande.</p>'}`;
 }
@@ -507,6 +510,14 @@ document.addEventListener('click', e => {
   const pk = t.closest('.aci'); if (pk) { acPick(pk.closest('#acl-vivo') ? 'vivo' : 'dest', pk); return; }
   const ds = t.closest('[data-dest]'); if (ds) { CS.dest = ds.dataset.dest; render(); window.scrollTo({top: 0, behavior: 'smooth'}); return; }
   const rd = t.closest('#rads button'); if (rd) { CS.r = +rd.dataset.r; drawMap(true); return; }
+  const pg = t.closest('#progs button');
+  if (pg) {
+    const k = pg.dataset.pg, all = CS.pg.size === ALLP.length;
+    if (k === 'ALL') CS.pg = new Set(ALLP);
+    else if (all) CS.pg = new Set([k]);
+    else { CS.pg.has(k) ? CS.pg.delete(k) : CS.pg.add(k); if (!CS.pg.size) CS.pg = new Set(ALLP); }
+    drawMap(); return;
+  }
   if (t.closest('#bolt')) { bolt(); return; }
   if (t.closest('#swap')) { [CS.vivo, CS.dest] = [CS.dest, CS.vivo]; render(); if (CS.map && pointOf('vivo')) drawMap(true); return; }
   if (t.closest('#menuBtn')) { $('#dd').hidden = !$('#dd').hidden; return; }
