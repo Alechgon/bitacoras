@@ -10,14 +10,18 @@ const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
 
 /* ---------- datos + cambios guardados ---------- */
-/* Estado compartido: lo que está en el servidor (SOV) + los cambios de este equipo que aún no suben (PEND).
-   Servidor: script de Google del panel, rama "pintura" (archivo propio en Drive, no toca el respaldo del panel). */
-const SRV = 'https://script.google.com/macros/s/AKfycbx8mlrYEMlU0gXkvwInPM0tgFG3Oo6PQCU_YhupEhBLvX4vwP_JYngAZG8Kwfwf7pPw/exec';
-const K = {sov: 'pintura.sov.v2', pend: 'pintura.pend.v2', sv: 'pintura.sv.v2', quien: 'pintura.quien', hoja: 'pintura.hoja'};
+/* Estado compartido en GitHub: rama "pintura-datos" del repo bitacoras, archivo estado.json.
+   Todos leen de ahí. Para escribir, cada equipo se conecta una vez con un token de GitHub (queda solo en ese equipo).
+   Cada guardado es un commit: ese es el historial. La rama no es la del sitio, así que no republica el panel. */
+const GH = {owner: 'Alechgon', repo: 'bitacoras', branch: 'pintura-datos', path: 'estado.json'};
+const API = `https://api.github.com/repos/${GH.owner}/${GH.repo}/contents/${GH.path}`;
+const RAW = `https://raw.githubusercontent.com/${GH.owner}/${GH.repo}/${GH.branch}/${GH.path}`;
+const HIST = `https://github.com/${GH.owner}/${GH.repo}/commits/${GH.branch}`;
+const K = {sov: 'pintura.sov.v2', pend: 'pintura.pend.v2', sv: 'pintura.sv.v2', quien: 'pintura.quien', tok: 'pintura.ghtoken'};
 const rd = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
-let SOV = rd(K.sov, {}), PEND = rd(K.pend, []), SV = rd(K.sv, 0), QUIEN = rd(K.quien, ''), HOJA = rd(K.hoja, '');
-let SRV_OK = null, INF = false, LAST = 0, FT = null, BACK = 0;
+let SOV = rd(K.sov, {}), PEND = rd(K.pend, []), SV = rd(K.sv, 0), QUIEN = rd(K.quien, ''), TOKEN = rd(K.tok, '');
+let NET = null, AUTH = null, INF = false, LAST = 0, FT = null, BACK = 0;
 (() => { const old = rd(LS, null); if (old && typeof old === 'object' && Object.keys(old).length) { for (const [k, o] of Object.entries(old)) PEND.push({rbd: k, campos: o}); wr(K.pend, PEND); } try { localStorage.removeItem(LS); } catch (e) { } })();
 let OV = {};
 let ROWS = [], BY = new Map();
@@ -43,52 +47,83 @@ function queue(op) { PEND.push(op); wr(K.pend, PEND); rebuild(); setSync(); sche
 function patch(rbd, p, silent) {
   const r = BY.get(String(rbd)); queue({rbd: String(rbd), campos: p, nom: r ? r.nom : ''}); if (!silent) render();
 }
-function scheduleFlush(ms = 900) { clearTimeout(FT); FT = setTimeout(flush, ms); }
-function tablaHoja() {
-  return [...ROWS].sort((a, b) => (a.prog === 'JUNAEB' ? 0 : 1) - (b.prog === 'JUNAEB' ? 0 : 1) || String(a.com).localeCompare(b.com) || String(a.nom).localeCompare(b.nom))
-    .map(r => [r.rbd, r.nom, r.tipo, r.prog, r.dep, r.com, r.dir, r.sup, r.pae, EST[r.est] || '', r.por || '', fdate(r.fecha), r.cert || '', r.asig || '', r.nota || '']);
+function scheduleFlush(ms = 1200) { clearTimeout(FT); FT = setTimeout(flush, ms); }
+const b64e = s => btoa(unescape(encodeURIComponent(s)));
+const b64d = s => decodeURIComponent(escape(atob(String(s).replace(/\s/g, ''))));
+const ghHead = () => ({Authorization: 'Bearer ' + TOKEN, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'});
+async function ghGet(useTok) {
+  if (useTok && TOKEN) {
+    const r = await fetch(`${API}?ref=${GH.branch}&t=${Date.now()}`, {headers: ghHead(), cache: 'no-store'});
+    if (r.status === 401 || r.status === 403 || r.status === 404) { const e = new Error('auth ' + r.status); e.auth = true; throw e; }
+    if (!r.ok) throw new Error('gh ' + r.status);
+    const j = await r.json(); return {st: JSON.parse(b64d(j.content)), sha: j.sha};
+  }
+  const r = await fetch(`${RAW}?t=${Date.now()}`, {cache: 'no-store'});
+  if (!r.ok) throw new Error('raw ' + r.status);
+  return {st: await r.json(), sha: null};
 }
-function setServer(j) {
-  SOV = j.ov || {}; SV = j.v || 0; wr(K.sov, SOV); wr(K.sv, SV);
-  if (j.hoja) { HOJA = j.hoja; wr(K.hoja, HOJA); }
-}
+function setServer(st) { SOV = (st && st.ov) || {}; SV = (st && st.v) || 0; wr(K.sov, SOV); wr(K.sv, SV); }
 async function pull() {
   if (INF) return;
   try {
-    const r = await fetch(SRV + '?app=pintura&t=' + Date.now(), {cache: 'no-store'});
-    const j = await r.json();
-    if (!j || !j.pintura) throw new Error('sin rama pintura');
-    SRV_OK = true; LAST = Date.now();
-    if (j.v !== SV || JSON.stringify(j.ov || {}) !== JSON.stringify(SOV)) { setServer(j); rebuild(); if (!INF) render(); }
-  } catch (e) { if (SRV_OK !== true) SRV_OK = false; }
+    let g;
+    try { g = await ghGet(true); AUTH = TOKEN ? true : null; }
+    catch (e) { if (e.auth) { AUTH = false; g = await ghGet(false); } else throw e; }
+    NET = true; LAST = Date.now();
+    if ((g.st.v || 0) !== SV || JSON.stringify(g.st.ov || {}) !== JSON.stringify(SOV)) { setServer(g.st); rebuild(); if (!INF) render(); }
+  } catch (e) { NET = false; }
   setSync();
-  if (SRV_OK && PEND.length) scheduleFlush(200);
+  if (NET && TOKEN && AUTH !== false && PEND.length) scheduleFlush(300);
+}
+function resumen(ops) {
+  const t = ops.map(o => o.reemplazar ? 'reemplazó todo' : o.reset ? `restauró ${o.nom || o.rbd}` :
+    (o.campos && o.campos.est === 'pintado') ? `pintado ${o.nom || o.rbd}` : (o.campos && o.campos.est === 'pendiente') ? `desmarcó ${o.nom || o.rbd}` : `editó ${o.nom || o.rbd}`);
+  const u = [...new Set(t)];
+  return (u.slice(0, 3).join(', ') + (u.length > 3 ? ` y ${u.length - 3} más` : '')).slice(0, 120);
 }
 async function flush() {
-  if (INF || !PEND.length) return;
-  if (SRV_OK !== true) { await pull(); if (SRV_OK !== true) { scheduleFlush(30000); return; } }
+  if (INF || !PEND.length || !TOKEN || AUTH === false) { setSync(); return; }
   INF = true; const sent = PEND.slice(); setSync();
   try {
-    const r = await fetch(SRV, {method: 'POST', body: JSON.stringify({app: 'pintura', accion: 'cambios', cambios: sent, quien: QUIEN, tabla: tablaHoja()})});
-    const j = await r.json();
-    if (!j || !j.ok || !j.pintura) throw new Error((j && j.error) || 'error');
-    setServer(j); PEND = PEND.slice(sent.length); wr(K.pend, PEND); BACK = 0; LAST = Date.now();
-    rebuild(); INF = false; render();
-  } catch (e) { BACK = Math.min((BACK || 4000) * 2, 120000); scheduleFlush(BACK); }
-  finally { INF = false; setSync(); if (PEND.length && !BACK) scheduleFlush(300); }
+    for (let i = 0; ; i++) {
+      const g = await ghGet(true);
+      const nst = {ov: applyOps(g.st.ov || {}, sent), v: (g.st.v || 0) + 1, actualizado: new Date().toISOString(), por: QUIEN || ''};
+      const r = await fetch(API, {method: 'PUT', headers: {...ghHead(), 'Content-Type': 'application/json'},
+        body: JSON.stringify({message: `pintura: ${QUIEN || 'sin nombre'} · ${resumen(sent)}`, content: b64e(JSON.stringify(nst, null, 1) + '\n'), sha: g.sha, branch: GH.branch})});
+      if (r.ok) { setServer(nst); break; }
+      if (r.status === 401 || r.status === 403 || r.status === 404) { AUTH = false; throw new Error('auth'); }
+      if ((r.status === 409 || r.status === 422) && i < 4) continue;   // alguien guardó justo antes: se vuelve a leer y se aplica encima
+      throw new Error('put ' + r.status);
+    }
+    PEND = PEND.slice(sent.length); wr(K.pend, PEND); BACK = 0; NET = true; AUTH = true; LAST = Date.now();
+    INF = false; rebuild(); render();
+  } catch (e) {
+    if (AUTH !== false) { NET = navigator.onLine ? NET : false; BACK = Math.min((BACK || 4000) * 2, 120000); scheduleFlush(BACK); }
+  } finally { INF = false; setSync(); if (PEND.length && !BACK && AUTH !== false) scheduleFlush(300); }
 }
 function syncTxt() {
-  if (INF) return ['…', 'Guardando en la nube…', 'sv'];
-  if (SRV_OK === true && !PEND.length) return ['●', 'Compartido · todos ven lo mismo', 'ok'];
-  if (SRV_OK === true) return ['●', `Sin conexión · ${PEND.length} cambio(s) por subir`, 'pe'];
-  if (SRV_OK === false) return ['●', PEND.length ? `Solo en este equipo · ${PEND.length} por subir` : 'Solo en este equipo', 'lo'];
+  if (INF) return ['…', 'Guardando en GitHub…', 'sv'];
+  if (TOKEN && AUTH === false) return ['●', 'Token de GitHub no válido · revisa en el menú', 'lo'];
+  if (NET === false) return ['●', PEND.length ? `Sin conexión · ${PEND.length} cambio(s) por subir` : 'Sin conexión', 'pe'];
+  if (!TOKEN) return ['●', PEND.length ? `${PEND.length} cambio(s) sin guardar · conecta GitHub` : 'Solo lectura · conecta GitHub para editar', 'lo'];
+  if (PEND.length) return ['●', `${PEND.length} cambio(s) por subir`, 'pe'];
+  if (NET) return ['●', 'Guardado en GitHub', 'ok'];
   return ['●', 'Conectando…', 'sv'];
 }
 function setSync() {
   const el = document.getElementById('sync'); if (!el) return;
   const [d, t, c] = syncTxt(); el.className = 'sync ' + c; el.innerHTML = `<i>${d}</i> ${esc(t)}`;
 }
-setInterval(() => { if (document.visibilityState === 'visible') { if (PEND.length) flush(); else pull(); } }, 30000);
+async function conectar() {
+  const t = prompt('Pega el token de GitHub (empieza con github_pat_). Queda guardado solo en este equipo.', '');
+  if (t == null) return;
+  const v = t.trim(); if (!v) return;
+  const prev = TOKEN; TOKEN = v;
+  try { await ghGet(true); wr(K.tok, TOKEN); AUTH = true; toast('Conectado a GitHub'); if (!QUIEN) { const n = prompt('¿Tu nombre? (sale en el historial)', ''); if (n) { QUIEN = n.trim(); wr(K.quien, QUIEN); } } pull(); scheduleFlush(200); }
+  catch (e) { TOKEN = prev; toast(e.auth ? 'Ese token no sirve para este repositorio' : 'No se pudo conectar. Revisa la señal.'); }
+  render();
+}
+setInterval(() => { if (document.visibilityState === 'visible') { if (PEND.length && TOKEN) flush(); else pull(); } }, 30000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); });
 window.addEventListener('online', () => { BACK = 0; pull(); });
 rebuild();
@@ -125,8 +160,8 @@ function render() {
 function header() {
   const s = ROWS.filter(inScope), d = s.filter(isDone).length;
   $('#hp').innerHTML = `<b>${d}/${s.length}</b>${pct(d, s.length)}% pintado`;
-  $('#ddinfo').innerHTML = `${esc(syncTxt()[1])}.${LAST ? ' Última sincronización: ' + new Date(LAST).toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'}) + '.' : ''} Tu nombre en el historial: <b>${esc(QUIEN || 'sin nombre')}</b>. ${SRV_OK === false ? 'El servidor compartido aún no responde (falta publicar la versión nueva del script de Google); mientras, los cambios quedan en este equipo y suben solos cuando responda.' : ''}`;
-  const hl = $('#ddhoja'); if (hl) hl.hidden = !HOJA;
+  $('#ddinfo').innerHTML = `${esc(syncTxt()[1])}.${LAST ? ' Última revisión: ' + new Date(LAST).toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'}) + '.' : ''} Tu nombre en el historial: <b>${esc(QUIEN || 'sin nombre')}</b>. ${TOKEN ? 'Este equipo está conectado a GitHub y puede editar.' : 'Este equipo solo mira: para guardar cambios, conéctalo a GitHub.'}`;
+  const cg = $('#ddgh'); if (cg) cg.textContent = TOKEN ? 'Desconectar GitHub de este equipo' : 'Conectar GitHub (para guardar cambios)';
   setSync();
 }
 
@@ -254,7 +289,7 @@ function toggle(rbd) {
   else patch(rbd, {est: 'pintado', fecha: r.fecha || today(), por: r.por || painterOf(r.asig)}, true);
   render();
   const now = BY.get(String(rbd));
-  toast(`${now.nom}: ${isDone(now) ? 'marcado como pintado' : 'vuelve a sin pintar'}`, () => patch(rbd, prev));
+  toast(`${now.nom}: ${isDone(now) ? 'marcado como pintado' : 'vuelve a sin pintar'}${TOKEN ? '' : ' (solo en este equipo: conecta GitHub en ⋮)'}`, () => patch(rbd, prev));
 }
 
 /* ---------- ESTABLECIMIENTOS ---------- */
@@ -598,8 +633,9 @@ document.addEventListener('click', e => {
     else if (a === 'add') openEdit(null);
     else if (a === 'reset') { if (confirm('¿Volver a los datos originales? Esto borra los cambios de TODOS los que usan el link.')) { queue({reemplazar: {}}); render(); toast('Datos originales restaurados'); } }
     else if (a === 'quien') { const n = prompt('¿Tu nombre? (sale en el historial de cambios)', QUIEN || ''); if (n != null) { QUIEN = n.trim(); wr(K.quien, QUIEN); render(); toast('Listo, ' + (QUIEN || 'sin nombre')); } }
-    else if (a === 'hoja') { if (HOJA) window.open(HOJA, '_blank', 'noopener'); }
-    else if (a === 'sync') { BACK = 0; toast('Sincronizando…'); PEND.length ? flush() : pull(); }
+    else if (a === 'gh') { if (TOKEN) { if (confirm('¿Desconectar GitHub de este equipo? Podrás seguir mirando.')) { TOKEN = ''; AUTH = null; try { localStorage.removeItem(K.tok); } catch (e) { } render(); } } else conectar(); }
+    else if (a === 'hist') window.open(HIST, '_blank', 'noopener');
+    else if (a === 'sync') { BACK = 0; toast('Sincronizando…'); PEND.length && TOKEN ? flush() : pull(); }
     return;
   }
   if (!t.closest('#dd') ) $('#dd').hidden = true;

@@ -43,7 +43,6 @@ function doPost(e) {
   try {
     var cuerpo = JSON.parse(e.postData.contents);
     if (cuerpo.accion === 'ping') return json({ ok: true, pong: ahora() });
-    if (cuerpo.app === 'pintura') return json(pintura(cuerpo));    // app de pintura (va aparte, no toca el respaldo)
     if (cuerpo.origen === 'bot') return json(bot(cuerpo));       // memoria del bot de WhatsApp
 
     var estado = cuerpo.estado || cuerpo;
@@ -70,7 +69,6 @@ function doPost(e) {
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.app === 'pintura')    return json(pinturaEstado());
   if (p.modo === 'json')      return json(leerJson() || {});
   if (p.modo === 'kpi')       return json(kpis(leerJson() || {}));
   if (p.modo === 'historico') return json({ ok: true, filas: historico() });
@@ -226,101 +224,6 @@ function bot(b) {
     return { ok: true, reglas: reg, decisiones: dec.slice(dec.length - n), hoja: urlSheet() };
   }
   return { ok: false, error: 'acción desconocida' };
-}
-
-/* ================================================================
-   PINTURA DE COCINAS  ·  alechgon.github.io/bitacoras/pintura
-   ----------------------------------------------------------------
-   Guarda los cambios de la app de pintura (marcar pintado, quién,
-   fecha, datos editados) para que todos vean lo mismo desde el link.
-   Va en un archivo propio: NO toca soser-estado.json del panel.
-   Deja dos hojas: "Pintura · control" (estado al día) y
-   "Pintura · historial" (cada cambio, quién y cuándo).
-   ================================================================ */
-
-var PINT_JSON = 'soser-pintura.json';
-var PINT_CTRL = 'Pintura · control';
-var PINT_HIST = 'Pintura · historial';
-var PINT_CAMPOS = { est: 'Estado', por: 'Pintado por', fecha: 'Fecha', cert: 'Certificado', asig: 'Plan', nota: 'Notas',
-  nom: 'Nombre', tipo: 'Tipo', prog: 'Programa', dep: 'Dependencia', com: 'Comuna', dir: 'Dirección', sup: 'Supervisora',
-  pae: 'Encargado PAE', gas: 'Gas', m2: 'm²', lat: 'Latitud', lon: 'Longitud', _del: 'Eliminado' };
-var PINT_EST = { pintado: 'Pintado', pendiente: 'Sin pintar', proceso: 'En proceso', no: 'No se pinta' };
-var COL_PCTRL = [
-  { t: 'RBD', w: 70, al: 'center' }, { t: 'Establecimiento', w: 230 }, { t: 'Tipo', w: 110 }, { t: 'Programa', w: 80 },
-  { t: 'Dependencia', w: 170 }, { t: 'Comuna', w: 110 }, { t: 'Dirección', w: 200, wrap: true }, { t: 'Supervisora', w: 130 },
-  { t: 'Encargado PAE', w: 160 }, { t: 'Estado', w: 95, al: 'center' }, { t: 'Pintado por', w: 140 }, { t: 'Fecha', w: 85, al: 'center' },
-  { t: 'Certificado', w: 85, al: 'center' }, { t: 'Plan', w: 170 }, { t: 'Notas', w: 220, wrap: true }
-];
-var COL_PHIST = [
-  { t: 'Fecha', w: 120 }, { t: 'Quién', w: 120 }, { t: 'RBD', w: 70, al: 'center' }, { t: 'Establecimiento', w: 220 },
-  { t: 'Campo', w: 110 }, { t: 'Valor nuevo', w: 240, wrap: true }
-];
-
-function pinturaLeer() {
-  var id = PROP.getProperty('pintId');
-  if (!id) return { ov: {}, v: 0 };
-  try { var o = JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString()); o.ov = o.ov || {}; o.v = o.v || 0; return o; }
-  catch (err) { return { ov: {}, v: 0 }; }
-}
-function pinturaGuardar(st) {
-  var txt = JSON.stringify(st), id = PROP.getProperty('pintId');
-  if (id) { try { DriveApp.getFileById(id).setContent(txt); return; } catch (err) { PROP.deleteProperty('pintId'); } }
-  PROP.setProperty('pintId', DriveApp.createFile(PINT_JSON, txt, MimeType.PLAIN_TEXT).getId());
-}
-function pinturaEstado() {
-  var st = pinturaLeer();
-  return { ok: true, pintura: true, ov: st.ov, v: st.v, actualizado: st.actualizado || '', hoja: urlSheet() };
-}
-function pinturaValor(campo, v) {
-  if (campo === 'est') return PINT_EST[v] || v;
-  if (v === null || v === undefined) return '';
-  return typeof v === 'object' ? JSON.stringify(v) : String(v);
-}
-function pintura(b) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(25000);
-  try {
-    var st = pinturaLeer(), log = [], quien = String(b.quien || '').slice(0, 60);
-    if (b.accion === 'cambios') {
-      (b.cambios || []).forEach(function (c) {
-        if (c.reemplazar) { st.ov = c.reemplazar || {}; log.push([ahora(), quien, '', '', 'Todo', 'Se reemplazaron todos los cambios']); return; }
-        var k = String(c.rbd || ''); if (!k) return;
-        if (c.reset) { delete st.ov[k]; log.push([ahora(), quien, k, c.nom || '', 'Todo', 'Restaurado al original']); return; }
-        var o = st.ov[k] || {}, campos = c.campos || {};
-        for (var f in campos) {
-          o[f] = campos[f];
-          log.push([ahora(), quien, k, c.nom || '', PINT_CAMPOS[f] || f, pinturaValor(f, campos[f])]);
-        }
-        st.ov[k] = o;
-      });
-      st.v = (st.v || 0) + 1; st.actualizado = ahora();
-      pinturaGuardar(st);
-    } else if (b.accion !== 'leer') {
-      return { ok: false, error: 'acción desconocida' };
-    }
-    try { pinturaHojas(b.tabla, log); } catch (err) { }
-    return { ok: true, pintura: true, ov: st.ov, v: st.v, actualizado: st.actualizado || '', hoja: urlSheet() };
-  } finally {
-    lock.releaseLock();
-  }
-}
-function pinturaHojas(tablaFilas, log) {
-  if ((!tablaFilas || !tablaFilas.length) && !log.length) return;
-  var ss = libro();
-  if (tablaFilas && tablaFilas.length) {
-    var nc = COL_PCTRL.length;
-    var filas = tablaFilas.map(function (f) { var x = (f || []).slice(0, nc).map(function (v) { return v === null || v === undefined ? '' : v; }); while (x.length < nc) x.push(''); return x; });
-    var h = tabla(ss, PINT_CTRL, COL_PCTRL, filas, { titulo: 'Pintura de cocinas · control', sub: 'La escribe la app de pintura · actualizado ' + ahora(), congelarCol: 2 });
-    h.setConditionalFormatRules([]);
-    reglaTexto(h, 10, 'Sin pintar', C.rojoBg, C.rojo);
-    reglaTexto(h, 10, 'Pintado', C.verdeBg, C.verde);
-    reglaTexto(h, 10, 'En proceso', C.ambarBg, C.ambar);
-  }
-  if (log.length) {
-    var hh = ss.getSheetByName(PINT_HIST) || tabla(ss, PINT_HIST, COL_PHIST, [], { titulo: 'Pintura de cocinas · historial', sub: 'Cada cambio hecho desde la app de pintura' });
-    agregarFilas(hh, log, COL_PHIST.length);
-  }
-  SpreadsheetApp.flush();
 }
 
 /* ================================================================

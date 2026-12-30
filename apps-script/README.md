@@ -97,15 +97,3 @@ para mirar desde el teléfono, mandarle el link a alguien o revisar sin abrir na
 
 El JSON completo queda en un archivo de tu Drive (`soser-estado.json`). Si lo
 borras, el siguiente respaldo lo crea de nuevo.
-
-## App de pintura (alechgon.github.io/bitacoras/pintura)
-
-El mismo `/exec` guarda también los cambios de la app de pintura de cocinas, para
-que todos los que abren el link vean y editen lo mismo. Va **aparte** del respaldo:
-
-- Archivo propio en Drive: `soser-pintura.json` (no toca `soser-estado.json`).
-- Hoja **Pintura · control**: los 94 RBD con estado, quién pintó, fecha, plan y notas, al día.
-- Hoja **Pintura · historial**: cada cambio, con fecha, quién y qué.
-
-La página solo escribe cuando el `/exec` responde con la rama `pintura`; con la
-versión vieja publicada no manda nada y guarda en el celular hasta que respondan.
