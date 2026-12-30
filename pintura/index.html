@@ -21,6 +21,7 @@ header h1{font-size:16px;margin:0;line-height:1.15}
 header h1 small{display:block;font-weight:500;color:var(--mut);font-size:12px}
 header .hp{margin-left:auto;text-align:right;font-size:12px;color:var(--mut)}
 header .hp b{display:block;font-size:15px;color:var(--gr)}
+.sync{font-size:10.5px;white-space:nowrap;max-width:46vw;overflow:hidden;text-overflow:ellipsis}.sync i{font-style:normal}.sync.ok i{color:var(--gr)}.sync.pe i,.sync.sv i{color:var(--amb)}.sync.lo i{color:#999}
 .menu-btn{background:none;border:0;width:36px;height:36px;border-radius:10px;font-size:20px;line-height:1}
 .menu-btn:active{background:var(--bg)}
 nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:60;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
@@ -207,11 +208,14 @@ tr.no td{color:#999}
 <header>
   <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#DD7C08"/><path d="M18 40c0-8 6-15 14-15s14 7 14 15v4H18z" fill="#fff" opacity=".95"/><rect x="28" y="12" width="8" height="15" rx="3" fill="#fff"/><path d="M16 46h32v6H16z" fill="#7DB61C"/></svg>
   <h1>Pintura cocinas<small>SOSER · Sucursal San Pablo</small></h1>
-  <div class="hp" id="hp"></div>
+  <div class="hp"><div id="hp"></div><div class="sync" id="sync"></div></div>
   <button class="menu-btn" id="menuBtn" aria-label="Menú">⋮</button>
   <div class="dd" id="dd" hidden>
+    <button data-act="hoja" id="ddhoja" hidden>Abrir planilla de Google (control e historial)</button>
+    <button data-act="quien">Mi nombre (para el historial)</button>
+    <button data-act="sync">Sincronizar ahora</button>
     <button data-act="csv">Descargar planilla (Excel/CSV)</button>
-    <button data-act="exp">Guardar respaldo de mis cambios</button>
+    <button data-act="exp">Descargar respaldo</button>
     <button data-act="imp">Cargar respaldo</button>
     <button data-act="add">Agregar establecimiento</button>
     <button data-act="reset">Volver a los datos originales</button>

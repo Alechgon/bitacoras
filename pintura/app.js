@@ -10,10 +10,28 @@ const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
 
 /* ---------- datos + cambios guardados ---------- */
+/* Estado compartido: lo que está en el servidor (SOV) + los cambios de este equipo que aún no suben (PEND).
+   Servidor: script de Google del panel, rama "pintura" (archivo propio en Drive, no toca el respaldo del panel). */
+const SRV = 'https://script.google.com/macros/s/AKfycbx8mlrYEMlU0gXkvwInPM0tgFG3Oo6PQCU_YhupEhBLvX4vwP_JYngAZG8Kwfwf7pPw/exec';
+const K = {sov: 'pintura.sov.v2', pend: 'pintura.pend.v2', sv: 'pintura.sv.v2', quien: 'pintura.quien', hoja: 'pintura.hoja'};
+const rd = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
+let SOV = rd(K.sov, {}), PEND = rd(K.pend, []), SV = rd(K.sv, 0), QUIEN = rd(K.quien, ''), HOJA = rd(K.hoja, '');
+let SRV_OK = null, INF = false, LAST = 0, FT = null, BACK = 0;
+(() => { const old = rd(LS, null); if (old && typeof old === 'object' && Object.keys(old).length) { for (const [k, o] of Object.entries(old)) PEND.push({rbd: k, campos: o}); wr(K.pend, PEND); } try { localStorage.removeItem(LS); } catch (e) { } })();
 let OV = {};
-try { OV = JSON.parse(localStorage.getItem(LS)) || {}; } catch (e) { OV = {}; }
 let ROWS = [], BY = new Map();
+function applyOps(base, ops) {
+  const ov = JSON.parse(JSON.stringify(base || {}));
+  for (const op of ops) {
+    if (op.reemplazar) { for (const k of Object.keys(ov)) delete ov[k]; Object.assign(ov, JSON.parse(JSON.stringify(op.reemplazar))); continue; }
+    const k = String(op.rbd); if (op.reset) { delete ov[k]; continue; }
+    ov[k] = {...(ov[k] || {}), ...(op.campos || {})};
+  }
+  return ov;
+}
 function rebuild() {
+  OV = applyOps(SOV, PEND);
   const m = new Map(BASE.rows.map(r => [String(r.rbd), {...r}]));
   for (const [k, o] of Object.entries(OV)) {
     if (o && o._del) { m.delete(k); continue; }
@@ -21,10 +39,58 @@ function rebuild() {
   }
   ROWS = [...m.values()]; BY = m;
 }
-function persist() { try { localStorage.setItem(LS, JSON.stringify(OV)); } catch (e) { toast('Este navegador no deja guardar los cambios'); } }
+function queue(op) { PEND.push(op); wr(K.pend, PEND); rebuild(); setSync(); scheduleFlush(); }
 function patch(rbd, p, silent) {
-  const k = String(rbd); OV[k] = {...(OV[k] || {}), ...p}; persist(); rebuild(); if (!silent) render();
+  const r = BY.get(String(rbd)); queue({rbd: String(rbd), campos: p, nom: r ? r.nom : ''}); if (!silent) render();
 }
+function scheduleFlush(ms = 900) { clearTimeout(FT); FT = setTimeout(flush, ms); }
+function tablaHoja() {
+  return [...ROWS].sort((a, b) => (a.prog === 'JUNAEB' ? 0 : 1) - (b.prog === 'JUNAEB' ? 0 : 1) || String(a.com).localeCompare(b.com) || String(a.nom).localeCompare(b.nom))
+    .map(r => [r.rbd, r.nom, r.tipo, r.prog, r.dep, r.com, r.dir, r.sup, r.pae, EST[r.est] || '', r.por || '', fdate(r.fecha), r.cert || '', r.asig || '', r.nota || '']);
+}
+function setServer(j) {
+  SOV = j.ov || {}; SV = j.v || 0; wr(K.sov, SOV); wr(K.sv, SV);
+  if (j.hoja) { HOJA = j.hoja; wr(K.hoja, HOJA); }
+}
+async function pull() {
+  if (INF) return;
+  try {
+    const r = await fetch(SRV + '?app=pintura&t=' + Date.now(), {cache: 'no-store'});
+    const j = await r.json();
+    if (!j || !j.pintura) throw new Error('sin rama pintura');
+    SRV_OK = true; LAST = Date.now();
+    if (j.v !== SV || JSON.stringify(j.ov || {}) !== JSON.stringify(SOV)) { setServer(j); rebuild(); if (!INF) render(); }
+  } catch (e) { if (SRV_OK !== true) SRV_OK = false; }
+  setSync();
+  if (SRV_OK && PEND.length) scheduleFlush(200);
+}
+async function flush() {
+  if (INF || !PEND.length) return;
+  if (SRV_OK !== true) { await pull(); if (SRV_OK !== true) { scheduleFlush(30000); return; } }
+  INF = true; const sent = PEND.slice(); setSync();
+  try {
+    const r = await fetch(SRV, {method: 'POST', body: JSON.stringify({app: 'pintura', accion: 'cambios', cambios: sent, quien: QUIEN, tabla: tablaHoja()})});
+    const j = await r.json();
+    if (!j || !j.ok || !j.pintura) throw new Error((j && j.error) || 'error');
+    setServer(j); PEND = PEND.slice(sent.length); wr(K.pend, PEND); BACK = 0; LAST = Date.now();
+    rebuild(); INF = false; render();
+  } catch (e) { BACK = Math.min((BACK || 4000) * 2, 120000); scheduleFlush(BACK); }
+  finally { INF = false; setSync(); if (PEND.length && !BACK) scheduleFlush(300); }
+}
+function syncTxt() {
+  if (INF) return ['…', 'Guardando en la nube…', 'sv'];
+  if (SRV_OK === true && !PEND.length) return ['●', 'Compartido · todos ven lo mismo', 'ok'];
+  if (SRV_OK === true) return ['●', `Sin conexión · ${PEND.length} cambio(s) por subir`, 'pe'];
+  if (SRV_OK === false) return ['●', PEND.length ? `Solo en este equipo · ${PEND.length} por subir` : 'Solo en este equipo', 'lo'];
+  return ['●', 'Conectando…', 'sv'];
+}
+function setSync() {
+  const el = document.getElementById('sync'); if (!el) return;
+  const [d, t, c] = syncTxt(); el.className = 'sync ' + c; el.innerHTML = `<i>${d}</i> ${esc(t)}`;
+}
+setInterval(() => { if (document.visibilityState === 'visible') { if (PEND.length) flush(); else pull(); } }, 30000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); });
+window.addEventListener('online', () => { BACK = 0; pull(); });
 rebuild();
 
 const inScope = r => r.est !== 'no';
@@ -59,7 +125,9 @@ function render() {
 function header() {
   const s = ROWS.filter(inScope), d = s.filter(isDone).length;
   $('#hp').innerHTML = `<b>${d}/${s.length}</b>${pct(d, s.length)}% pintado`;
-  $('#ddinfo').textContent = `Los cambios se guardan en este dispositivo. ${Object.keys(OV).length} cambio(s) propios. Datos base: ${fdate(BASE.v)}.`;
+  $('#ddinfo').innerHTML = `${esc(syncTxt()[1])}.${LAST ? ' Última sincronización: ' + new Date(LAST).toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'}) + '.' : ''} Tu nombre en el historial: <b>${esc(QUIEN || 'sin nombre')}</b>. ${SRV_OK === false ? 'El servidor compartido aún no responde (falta publicar la versión nueva del script de Google); mientras, los cambios quedan en este equipo y suben solos cuando responda.' : ''}`;
+  const hl = $('#ddhoja'); if (hl) hl.hidden = !HOJA;
+  setSync();
 }
 
 /* ---------- RESUMEN ---------- */
@@ -528,14 +596,17 @@ document.addEventListener('click', e => {
     else if (a === 'exp') download(`pintura_respaldo_${today()}.json`, JSON.stringify({app: 'pintura', base: BASE.v, fecha: new Date().toISOString(), ov: OV}, null, 1), 'application/json');
     else if (a === 'imp') $('#fileImp').click();
     else if (a === 'add') openEdit(null);
-    else if (a === 'reset') { if (confirm('¿Borrar todos tus cambios y volver a los datos originales?')) { OV = {}; persist(); rebuild(); render(); toast('Datos originales restaurados'); } }
+    else if (a === 'reset') { if (confirm('¿Volver a los datos originales? Esto borra los cambios de TODOS los que usan el link.')) { queue({reemplazar: {}}); render(); toast('Datos originales restaurados'); } }
+    else if (a === 'quien') { const n = prompt('¿Tu nombre? (sale en el historial de cambios)', QUIEN || ''); if (n != null) { QUIEN = n.trim(); wr(K.quien, QUIEN); render(); toast('Listo, ' + (QUIEN || 'sin nombre')); } }
+    else if (a === 'hoja') { if (HOJA) window.open(HOJA, '_blank', 'noopener'); }
+    else if (a === 'sync') { BACK = 0; toast('Sincronizando…'); PEND.length ? flush() : pull(); }
     return;
   }
   if (!t.closest('#dd') ) $('#dd').hidden = true;
   if (!t.closest('.ac')) closeAc();
   if (t.id === 'ovl' || t.closest('#ecan')) { closeEdit(); return; }
-  if (t.closest('#erst')) { delete OV[EDIT]; persist(); rebuild(); closeEdit(); render(); toast('Restaurado'); return; }
-  if (t.closest('#edel')) { const k = EDIT, r = BY.get(k); if (confirm(`¿Eliminar ${r ? r.nom : k} de la lista?`)) { if (r && r._new) delete OV[k]; else OV[k] = {...(OV[k] || {}), _del: true}; persist(); rebuild(); closeEdit(); render(); toast('Eliminado'); } return; }
+  if (t.closest('#erst')) { const r = BY.get(EDIT); queue({rbd: EDIT, reset: true, nom: r ? r.nom : ''}); closeEdit(); render(); toast('Restaurado'); return; }
+  if (t.closest('#edel')) { const k = EDIT, r = BY.get(k); if (confirm(`¿Eliminar ${r ? r.nom : k} de la lista?`)) { if (r && r._new) queue({rbd: k, reset: true, nom: r.nom}); else patch(k, {_del: true}, true); closeEdit(); render(); toast('Eliminado'); } return; }
 });
 $('#toastBtn').addEventListener('click', () => { const u = UNDO; UNDO = null; $('#toast').classList.remove('on'); if (u) u(); });
 document.addEventListener('submit', e => { if (e.target.id === 'ef') { e.preventDefault(); saveEdit(e.target); } });
@@ -560,13 +631,14 @@ document.addEventListener('change', e => {
   const t = e.target, m = {cprog: [CF, 'prog'], casig: [CF, 'asig'], lprog: [LF, 'prog'], lcom: [LF, 'com'], ldep: [LF, 'dep'], lsup: [LF, 'sup'], lest: [LF, 'est']}[t.id];
   if (m) { m[0][m[1]] = t.value; render(); }
   if (t.id === 'fileImp' && t.files[0]) {
-    t.files[0].text().then(tx => { const j = JSON.parse(tx); if (!j || typeof j.ov !== 'object') throw 0; if (!confirm('¿Reemplazar tus cambios por los del respaldo?')) return; OV = j.ov; persist(); rebuild(); render(); toast('Respaldo cargado'); })
+    t.files[0].text().then(tx => { const j = JSON.parse(tx); if (!j || typeof j.ov !== 'object') throw 0; if (!confirm('¿Reemplazar todos los cambios (de todos) por los del respaldo?')) return; queue({reemplazar: j.ov}); render(); toast('Respaldo cargado'); })
       .catch(() => toast('Ese archivo no es un respaldo válido')).finally(() => { t.value = ''; });
   }
 });
-window.addEventListener('storage', e => { if (e.key === LS) { try { OV = JSON.parse(e.newValue) || {}; } catch (x) { OV = {}; } rebuild(); render(); } });
+window.addEventListener('storage', e => { if (e.key === K.sov || e.key === K.pend) { SOV = rd(K.sov, {}); PEND = rd(K.pend, []); rebuild(); render(); } });
 
 go();
+pull();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const had = !!navigator.serviceWorker.controller; let done = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !done) { done = true; location.reload(); } });
