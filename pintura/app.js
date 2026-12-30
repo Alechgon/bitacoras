@@ -379,9 +379,10 @@ async function bolt() {
   CS.map = true; $('#mapwrap').hidden = false;
   if (!MAP) {
     MAP = L.map('map', {zoomControl: true, preferCanvas: true}).setView([v.lat, v.lon], 14);
-    const calle = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO'});
+    const calle = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'});
+    const calle2 = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, attribution: '© Esri'});
     const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, attribution: '© Esri'});
-    calle.addTo(MAP); L.control.layers({'Calles': calle, 'Satélite': sat}, null, {position: 'topright'}).addTo(MAP);
+    calle.addTo(MAP); L.control.layers({'Calles': calle, 'Calles (Esri)': calle2, 'Satélite': sat}, null, {position: 'topright'}).addTo(MAP);
     LAY = L.layerGroup().addTo(MAP);
     MAP.on('popupopen', e => { const n = e.popup.getElement(); if (n && !n._pp) { n._pp = 1; n.addEventListener('click', popAct); } });
   }
@@ -555,5 +556,9 @@ document.addEventListener('change', e => {
 window.addEventListener('storage', e => { if (e.key === LS) { try { OV = JSON.parse(e.newValue) || {}; } catch (x) { OV = {}; } rebuild(); render(); } });
 
 go();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const had = !!navigator.serviceWorker.controller; let done = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !done) { done = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+}
 })();
